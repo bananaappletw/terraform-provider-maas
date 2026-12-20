@@ -1,7 +1,9 @@
 package maas
 
 import (
+	"cmp"
 	"context"
+	"slices"
 
 	"github.com/canonical/gomaasclient/entity"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
@@ -80,6 +82,61 @@ func dataSourceMAASMachine() *schema.Resource {
 				Type:        schema.TypeString,
 				Computed:    true,
 				Description: "The minimum kernel version allowed to run on this machine.",
+			},
+			"network_interfaces": {
+				Type:        schema.TypeList,
+				Computed:    true,
+				Description: "A list of the machine's network interfaces, sorted by ID.",
+				Elem: &schema.Resource{
+					Schema: map[string]*schema.Schema{
+						"enabled": {
+							Type:        schema.TypeBool,
+							Computed:    true,
+							Description: "Whether the network interface is enabled.",
+						},
+						"fabric": {
+							Type:        schema.TypeString,
+							Computed:    true,
+							Description: "The name of the fabric the network interface is connected to. Empty if the interface is not connected to a VLAN.",
+						},
+						"id": {
+							Type:        schema.TypeInt,
+							Computed:    true,
+							Description: "The ID of the network interface.",
+						},
+						"mac_address": {
+							Type:        schema.TypeString,
+							Computed:    true,
+							Description: "The MAC address of the network interface.",
+						},
+						"name": {
+							Type:        schema.TypeString,
+							Computed:    true,
+							Description: "The name of the network interface, for example `ens3` or `bond0`.",
+						},
+						"parents": {
+							Type:        schema.TypeList,
+							Computed:    true,
+							Elem:        &schema.Schema{Type: schema.TypeString},
+							Description: "The names of the parent interfaces. Set for bond, bridge and VLAN interfaces.",
+						},
+						"type": {
+							Type:        schema.TypeString,
+							Computed:    true,
+							Description: "The type of the network interface: `physical`, `bond`, `bridge`, `vlan` or `alias`.",
+						},
+						"vid": {
+							Type:        schema.TypeInt,
+							Computed:    true,
+							Description: "The VLAN tag (VID) of the VLAN the network interface is connected to. `0` is the untagged VLAN.",
+						},
+						"vlan": {
+							Type:        schema.TypeInt,
+							Computed:    true,
+							Description: "The database ID of the VLAN the network interface is connected to, as used by the `vlan` attribute of the `maas_network_interface_*` resources. `0` if the interface is not connected to a VLAN.",
+						},
+					},
+				},
 			},
 			"pool": {
 				Type:        schema.TypeString,
@@ -161,22 +218,50 @@ func dataSourceMachineRead(ctx context.Context, d *schema.ResourceData, meta any
 	}
 
 	tfState := map[string]any{
-		"id":               machine.SystemID,
-		"architecture":     machine.Architecture,
-		"min_hwe_kernel":   machine.MinHWEKernel,
-		"hostname":         machine.Hostname,
-		"domain":           machine.Domain.Name,
-		"zone":             machine.Zone.Name,
-		"pool":             machine.Pool.Name,
-		"power_type":       machine.PowerType,
-		"power_parameters": powerParamsJSON,
-		"pxe_mac_address":  machine.BootInterface.MACAddress,
-		"status":           machine.StatusName,
-		"block_devices":    getShortBlockDeviceMachineParameters(physicalBlockDevices),
+		"id":                 machine.SystemID,
+		"architecture":       machine.Architecture,
+		"min_hwe_kernel":     machine.MinHWEKernel,
+		"hostname":           machine.Hostname,
+		"domain":             machine.Domain.Name,
+		"zone":               machine.Zone.Name,
+		"pool":               machine.Pool.Name,
+		"power_type":         machine.PowerType,
+		"power_parameters":   powerParamsJSON,
+		"pxe_mac_address":    machine.BootInterface.MACAddress,
+		"status":             machine.StatusName,
+		"block_devices":      getShortBlockDeviceMachineParameters(physicalBlockDevices),
+		"network_interfaces": getShortNetworkInterfaceMachineParameters(machine.InterfaceSet),
 	}
 	if err := setTerraformState(d, tfState); err != nil {
 		return diag.FromErr(err)
 	}
 
 	return nil
+}
+
+// getShortNetworkInterfaceMachineParameters flattens a machine's network
+// interfaces for the data source, sorted by ID so that the list order is stable
+// between reads.
+func getShortNetworkInterfaceMachineParameters(networkInterfaces []entity.NetworkInterface) []map[string]any {
+	sorted := slices.Clone(networkInterfaces)
+	slices.SortFunc(sorted, func(a, b entity.NetworkInterface) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+
+	params := make([]map[string]any, len(sorted))
+	for i, networkInterface := range sorted {
+		params[i] = map[string]any{
+			"id":          networkInterface.ID,
+			"name":        networkInterface.Name,
+			"mac_address": networkInterface.MACAddress,
+			"type":        networkInterface.Type,
+			"enabled":     networkInterface.Enabled,
+			"parents":     networkInterface.Parents,
+			"vlan":        networkInterface.VLAN.ID,
+			"vid":         networkInterface.VLAN.VID,
+			"fabric":      networkInterface.VLAN.Fabric,
+		}
+	}
+
+	return params
 }
